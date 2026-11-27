@@ -45,6 +45,13 @@ type AuthInfoParser = auth.Parser
 // of the type in the internal auth package.
 type Confirmation = auth.Confirmation
 
+// OrgMemberships is the nexus realm's "orgs" claim. It is an alias of the
+// type in the internal auth package.
+type OrgMemberships = auth.OrgMemberships
+
+// OrgURIAttribute is the organisation attribute OrgMemberships.URI reads.
+const OrgURIAttribute = auth.OrgURIAttribute
+
 // validSigningMethods are the JWT algorithms a token may be signed with. RS256
 // and ES384 are the identity provider's, EdDSA is elephant-delegate's. The
 // algorithm also has to fit the key the issuer's key function returns, so
@@ -330,6 +337,10 @@ func (p *JWTAuthInfoParser) authInfoFromToken(token string) (*AuthInfo, error) {
 	}
 
 	claims.Scope = StripScopePrefix(claims.Scope, p.scopePrefix)
+
+	if claims.Org == "" {
+		claims.Org = claims.Orgs.URI()
+	}
 
 	sub, err := claimsToSubject(claims)
 	if err != nil {

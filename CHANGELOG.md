@@ -4,6 +4,17 @@ All notable changes to this library from v0.26.0 onwards are documented here.
 The entries below are derived from release tags; see the linked PRs for full
 detail.
 
+## [v0.33.0] - Unreleased
+
+Changes:
+
+- `JWTClaims.Org` falls back to the nexus realm's `orgs` claim when a token
+  has no `org` claim: the URI in the `uri` attribute of the organisation the
+  subject is a member of. A subject in several organisations gets no `Org`,
+  since nothing in the token says which of them it acts for. The claim itself
+  is `JWTClaims.Orgs`, an `OrgMemberships`, whose `URI` method applies the
+  same rule for a service that parses an ID token itself.
+
 ## [v0.32.0] - 2026-11-05
 
 Changes:

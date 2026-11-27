@@ -231,6 +231,89 @@ func TestAuthInfoSubjectMapping(t *testing.T) {
 	}
 }
 
+func TestAuthInfoOrgFromNexusMemberships(t *testing.T) {
+	jwtKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	test.Mustf(t, err, "create signing key")
+
+	const orgTT = "core://org/tt"
+
+	member := func(uris ...string) map[string]json.RawMessage {
+		raw, err := json.Marshal(uris)
+		test.Mustf(t, err, "marshal uri attribute")
+
+		return map[string]json.RawMessage{
+			"id":                        json.RawMessage(`"6c1d"`),
+			elephantine.OrgURIAttribute: raw,
+		}
+	}
+
+	cases := map[string]struct {
+		org  string
+		orgs elephantine.OrgMemberships
+		want string
+	}{
+		"the org claim wins over the memberships": {
+			org:  orgTT,
+			orgs: elephantine.OrgMemberships{"ntb": member("core://org/ntb")},
+			want: orgTT,
+		},
+		"one membership names the organisation": {
+			orgs: elephantine.OrgMemberships{"tt": member(orgTT)},
+			want: orgTT,
+		},
+		"memberships naming the same uri name it once": {
+			orgs: elephantine.OrgMemberships{
+				"tt":     member(orgTT),
+				"tt-alt": member(orgTT),
+			},
+			want: orgTT,
+		},
+		"several organisations name none": {
+			orgs: elephantine.OrgMemberships{
+				"tt":  member(orgTT),
+				"ntb": member("core://org/ntb"),
+			},
+		},
+		"a membership without a uri names none": {
+			orgs: elephantine.OrgMemberships{
+				"tt": {"id": json.RawMessage(`"6c1d"`)},
+			},
+		},
+		"a uri attribute that is not a list is ignored": {
+			orgs: elephantine.OrgMemberships{
+				"tt": {elephantine.OrgURIAttribute: json.RawMessage(`"` + orgTT + `"`)},
+			},
+		},
+		"no organisation claims name none": {},
+	}
+
+	parser := elephantine.NewStaticAuthInfoParser(
+		t.Context(),
+		jwtKey.PublicKey,
+		elephantine.JWTAuthInfoParserOptions{},
+	)
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			token := jwt.NewWithClaims(jwt.SigningMethodES384, elephantine.JWTClaims{
+				RegisteredClaims: jwt.RegisteredClaims{
+					Subject: "core://user/7b328bf3-a53b-4024-a895-c68cb14fdd97",
+				},
+				Org:  c.org,
+				Orgs: c.orgs,
+			})
+
+			ss, err := token.SignedString(jwtKey)
+			test.Mustf(t, err, "sign JWT token")
+
+			info, err := parser.AuthInfoFromHeader(fmt.Sprintf("Bearer %s", ss))
+			test.Mustf(t, err, "parse token")
+
+			test.Equalf(t, c.want, info.Claims.Org, "resolve the organisation")
+		})
+	}
+}
+
 // The delegate issuer and the audience the delegate tests accept, and the scope
 // prefix they strip.
 const (

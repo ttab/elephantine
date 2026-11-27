@@ -32,7 +32,12 @@ type JWTClaims struct {
 	AuthorizedParty string   `json:"azp"`
 	ClientID        string   `json:"client_id"`
 	Units           []string `json:"units,omitempty"`
-	Org             string   `json:"org"`
+	// Org is the organisation URI the token acts for: the "org" claim, or
+	// when that is absent the single URI Orgs names.
+	Org string `json:"org"`
+	// Orgs is the nexus realm's "orgs" claim, the organisations the subject
+	// is a member of.
+	Orgs OrgMemberships `json:"orgs,omitempty"`
 
 	// Confirmation is the RFC 7800 "cnf" claim of a token bound to a
 	// key. A bound token is only accepted with a DPoP proof made with that
@@ -46,6 +51,51 @@ type JWTClaims struct {
 	// AssignmentUUID narrows a document binding to one assignment within
 	// the document.
 	AssignmentUUID string `json:"assignment_uuid,omitempty"`
+}
+
+// OrgURIAttribute is the organisation attribute that holds an organisation's
+// URI in the nexus realm, the same core://org/... URI the elephant realms put
+// in the "org" claim.
+const OrgURIAttribute = "uri"
+
+// OrgMemberships is the claim Keycloak's organisation membership mapper
+// writes with the organisation attributes included: each organisation by
+// alias, with its attributes as lists of values.
+//
+//	"orgs": {"tt": {"id": "6c1d…", "uri": ["core://org/tt"]}}
+type OrgMemberships map[string]map[string]json.RawMessage
+
+// URI returns the organisation URI the memberships name, and "" unless they
+// name exactly one. A subject in several organisations gets none: nothing in
+// the token says which of them it acts for, and picking one would act in that
+// organisation's name.
+func (m OrgMemberships) URI() string {
+	var uri string
+
+	for _, attributes := range m {
+		raw, ok := attributes[OrgURIAttribute]
+		if !ok {
+			continue
+		}
+
+		var values []string
+
+		if json.Unmarshal(raw, &values) != nil {
+			continue
+		}
+
+		for _, v := range values {
+			switch {
+			case v == "" || v == uri:
+			case uri == "":
+				uri = v
+			default:
+				return ""
+			}
+		}
+	}
+
+	return uri
 }
 
 // BoundKey returns the RFC 7638 thumbprint of the key the token is bound to,
