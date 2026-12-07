@@ -4,6 +4,18 @@ All notable changes to this library from v0.26.0 onwards are documented here.
 The entries below are derived from release tags; see the linked PRs for full
 detail.
 
+## [v0.34.0] - Unreleased
+
+Changes:
+
+- `DPoPVerifier` accepts composite `ML-DSA-65-ES256` proofs beside ES256:
+  ML-DSA-65 and ECDSA P-256 in one signature, both of which must verify,
+  with the device key as an `AKP` jwk of exactly `kty`, `alg` and `pub`.
+  `DPoPThumbprintAKP` gives such a key's `cnf.jkt`. Access tokens are
+  unaffected: the composite algorithm is not a JWT signing method. See
+  [elephant-delegate tokens and DPoP](docs/connect.md#elephant-delegate-tokens-and-dpop).
+  Dependency: `github.com/ttab/hybridsig` v0.1.0. (#287)
+
 ## [v0.33.0] - 2026-11-27
 
 Changes:

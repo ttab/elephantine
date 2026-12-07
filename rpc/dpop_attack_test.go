@@ -81,26 +81,26 @@ func TestDPoPProofAttacks(t *testing.T) {
 			return strings.TrimPrefix(u, publicURL)
 		}), reasonWrongHTU},
 		"lowercase_htm": {claim("htm", "post"), "wrong htm"},
-		"no_ath":        {claim("ath", nil), "wrong ath"},
+		"no_ath":        {claim("ath", nil), reasonWrongATH},
 		"no_jti":        {claim("jti", nil), "no jti"},
 		"empty_jti":     {claim("jti", ""), "no jti"},
 		"no_iat":        {claim("iat", nil), "no iat"},
 		"hs256": {proof{
 			Alg: jwt.SigningMethodHS256, SignKey: []byte("secret"),
-		}, "signing method HS256 is invalid"},
+		}, `unsupported alg "HS256"`},
 		"none": {proof{
 			Alg:     jwt.SigningMethodNone,
 			SignKey: jwt.UnsafeAllowNoneSignatureType,
 		}, "invalid DPoP proof"},
 		"rs256": {proof{
 			Alg: jwt.SigningMethodRS256, SignKey: rsaKey,
-		}, "signing method RS256 is invalid"},
+		}, `unsupported alg "RS256"`},
 		"wrong_typ": {header(func(h map[string]any) {
 			h["typ"] = "JWT"
-		}), "wrong typ"},
+		}), reasonWrongTyp},
 		"no_typ": {header(func(h map[string]any) {
 			delete(h, "typ")
-		}), "wrong typ"},
+		}), reasonWrongTyp},
 		"no_jwk": {header(func(h map[string]any) {
 			delete(h, "jwk")
 		}), "no jwk"},
