@@ -4,6 +4,15 @@ All notable changes to this library from v0.26.0 onwards are documented here.
 The entries below are derived from release tags; see the linked PRs for full
 detail.
 
+## [v0.34.0] - Unreleased
+
+**Breaking:** a token signed RS256 is now refused, where it used to be
+accepted. `JWTAuthInfoParser` accepts ES384, which Keycloak signs with by
+default, and EdDSA, which elephant-delegate signs with. A client configured
+to have its tokens signed RS256 has to move to ES384 before the services that
+verify them upgrade. Keycloak still publishes an RSA key in each realm's JWKS,
+but a token signed with that key is now refused.
+
 ## [v0.33.0] - 2026-11-27
 
 Changes:

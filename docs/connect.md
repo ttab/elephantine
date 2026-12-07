@@ -471,7 +471,8 @@ helper. The parser reads a token's `iss` before checking it and validates the
 token against that issuer's keys, issuer and audience, so a forged `iss` gets
 nothing: a token the delegate signed that claims to be the identity provider's
 is checked against the identity provider's keys. EdDSA, the delegate's
-signature algorithm, is accepted alongside RS256 and ES384.
+signature algorithm, is accepted alongside the identity provider's ES384. RS256
+is refused, even when the identity provider publishes an RSA key.
 
 **A token bound to a key is only accepted with its DPoP proof.** The delegate
 binds the tokens it mints for the app's native shell to the device's key, with

@@ -52,13 +52,16 @@ type OrgMemberships = auth.OrgMemberships
 // OrgURIAttribute is the organisation attribute OrgMemberships.URI reads.
 const OrgURIAttribute = auth.OrgURIAttribute
 
-// validSigningMethods are the JWT algorithms a token may be signed with. RS256
-// and ES384 are the identity provider's, EdDSA is elephant-delegate's. The
-// algorithm also has to fit the key the issuer's key function returns, so
-// accepting one more here does not let an issuer's tokens be signed with
-// another issuer's kind of key.
+// validSigningMethods are the JWT algorithms a token may be signed with. ES384
+// is the identity provider's, EdDSA is elephant-delegate's. The algorithm also
+// has to fit the key the issuer's key function returns, so accepting one more
+// here does not let an issuer's tokens be signed with another issuer's kind of
+// key.
+//
+// RS256 is deliberately absent. Keycloak still publishes an RSA key in every
+// realm's JWKS, so a token signed with it would otherwise verify; refusing the
+// algorithm here means that only the ES384 key signs tokens we accept.
 var validSigningMethods = []string{
-	jwt.SigningMethodRS256.Name,
 	jwt.SigningMethodES384.Name,
 	jwt.SigningMethodEdDSA.Alg(),
 }

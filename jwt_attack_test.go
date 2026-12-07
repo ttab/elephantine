@@ -166,6 +166,87 @@ func TestTokenAlgorithmConfusion(t *testing.T) {
 	}
 }
 
+// TestRS256Refused checks that a token signed RS256 is refused even when the
+// issuer's own JWKS holds the RSA key that signed it, as Keycloak's does: every
+// realm publishes an RSA key besides the ES384 one it signs tokens with.
+func TestRS256Refused(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	test.Mustf(t, err, "create the identity provider EC key")
+
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	test.Mustf(t, err, "create the identity provider RSA key")
+
+	ecRaw, err := ecKey.PublicKey.Bytes()
+	test.Mustf(t, err, "encode the identity provider EC key")
+
+	b64 := base64.RawURLEncoding.EncodeToString
+
+	type jwk struct {
+		Kty string `json:"kty"`
+		Kid string `json:"kid"`
+		Alg string `json:"alg,omitempty"`
+		Use string `json:"use,omitempty"`
+		Crv string `json:"crv,omitempty"`
+		X   string `json:"x,omitempty"`
+		Y   string `json:"y,omitempty"`
+		N   string `json:"n,omitempty"`
+		E   string `json:"e,omitempty"`
+	}
+
+	type jwkSet struct {
+		Keys []jwk `json:"keys"`
+	}
+
+	// The shape of a Keycloak realm's JWKS: the EC key it signs with and
+	// the RSA key its default provider still publishes.
+	raw, err := json.Marshal(jwkSet{Keys: []jwk{
+		{
+			Kty: "EC", Kid: "ec", Crv: "P-384",
+			X: b64(ecRaw[1:49]), Y: b64(ecRaw[49:]),
+		},
+		{
+			Kty: "RSA", Kid: "rsa", Alg: "RS256", Use: "sig",
+			N: b64(rsaKey.N.Bytes()), E: b64([]byte{1, 0, 1}),
+		},
+	}})
+	test.Mustf(t, err, "encode the JWKS")
+
+	keys, err := keyfunc.NewJWKSetJSON(raw)
+	test.Mustf(t, err, "create the key function")
+
+	parser := elephantine.NewJWTAuthInfoParser(t.Context(), keys.Keyfunc,
+		elephantine.JWTAuthInfoParserOptions{
+			Issuer:   testIssuer,
+			Audience: testDelegateAudience,
+		})
+
+	claims := delegateClaims(testDelegateAudience)
+	claims.Issuer = testIssuer
+	claims.Confirmation = nil
+
+	sign := func(method jwt.SigningMethod, kid string, key any) string {
+		token := jwt.NewWithClaims(method, claims)
+		token.Header["kid"] = kid
+
+		ss, err := token.SignedString(key)
+		test.Mustf(t, err, "sign the token")
+
+		return ss
+	}
+
+	_, err = parser.AuthInfoFromToken(
+		sign(jwt.SigningMethodES384, "ec", ecKey))
+	test.Mustf(t, err, "accept a token signed ES384 with the EC key")
+
+	_, err = parser.AuthInfoFromToken(
+		sign(jwt.SigningMethodRS256, "rsa", rsaKey))
+	test.MustNotf(t, err, "refuse a token signed RS256 with the RSA key")
+
+	if !errors.Is(err, jwt.ErrTokenSignatureInvalid) {
+		t.Fatalf("expected an invalid signature error, got %v", err)
+	}
+}
+
 // TestBoundTokenOutsideMiddleware checks that a token bound to a key is not
 // handed to code that takes the parser's result as authentication, such as a
 // websocket handler, since nothing there verifies the DPoP proof.
