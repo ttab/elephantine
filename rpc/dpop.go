@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/ttab/elephantine/internal/auth"
 	"github.com/ttab/elephantine/internal/rpcmetrics"
+	"github.com/ttab/hybridsig"
 )
 
 // DPoPHeader is the request header that carries a DPoP proof.
@@ -263,44 +265,12 @@ func (v *DPoPVerifier) verify(ctx context.Context, req DPoPRequest) error {
 			"the token is not bound to a key")
 	}
 
-	var (
-		claims dpopClaims
-		key    ecJWK
-	)
-
-	parser := jwt.NewParser(
-		jwt.WithValidMethods([]string{jwt.SigningMethodES256.Alg()}),
-		// The time claims are checked against the proof window below,
-		// which is not the token leeway the parser would apply.
-		jwt.WithoutClaimsValidation(),
-	)
-
-	_, err := parser.ParseWithClaims(req.Proofs[0], &claims,
-		func(t *jwt.Token) (any, error) {
-			if t.Header["typ"] != dpopType {
-				return nil, errors.New("wrong typ header")
-			}
-
-			raw, ok := t.Header["jwk"].(map[string]any)
-			if !ok {
-				return nil, errors.New("no jwk header")
-			}
-
-			k, err := parseECJWK(raw)
-			if err != nil {
-				return nil, err
-			}
-
-			key = k
-
-			return k.PublicKey()
-		})
+	claims, jkt, err := verifyDPoPSignature(req.Proofs[0])
 	if err != nil {
 		return proofError(DPoPResultMalformed, "%v", err)
 	}
 
-	if subtle.ConstantTimeCompare(
-		[]byte(key.Thumbprint()), []byte(req.JKT)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(jkt), []byte(req.JKT)) != 1 {
 		return proofError(DPoPResultKeyMismatch,
 			"the proof is not signed with the key the token is bound to")
 	}
@@ -355,6 +325,234 @@ func (v *DPoPVerifier) verify(ctx context.Context, req DPoPRequest) error {
 	return nil
 }
 
+// DPoPCompositeAlgorithm is the composite proof algorithm accepted beside
+// ES256: ML-DSA-65 and ECDSA P-256 in one signature, both of which must
+// verify, with the key as an AKP JWK. See hybridsig.
+const DPoPCompositeAlgorithm = "ML-DSA-65-ES256"
+
+// verifyDPoPSignature checks the header and the signature of a proof, and
+// returns its claims and the thumbprint of the key that signed it. ES256 with
+// an EC P-256 jwk and ML-DSA-65-ES256 with an AKP jwk are accepted, nothing
+// else. Which kinds of key a token may be bound to is the issuer's decision:
+// a token is bound to one thumbprint, which belongs to one key of one type.
+func verifyDPoPSignature(proof string) (*dpopClaims, string, error) {
+	header, _, ok := strings.Cut(proof, ".")
+	if !ok {
+		return nil, "", errors.New("not a compact JWS")
+	}
+
+	headerJSON, err := dpopBase64.DecodeString(header)
+	if err != nil {
+		return nil, "", errors.New("invalid header encoding")
+	}
+
+	var h struct {
+		Alg string `json:"alg"`
+	}
+
+	err = json.Unmarshal(headerJSON, &h)
+	if err != nil {
+		return nil, "", errors.New("invalid header")
+	}
+
+	switch h.Alg {
+	case jwt.SigningMethodES256.Alg():
+		return verifyES256Proof(proof)
+	case DPoPCompositeAlgorithm:
+		return verifyCompositeProof(proof)
+	default:
+		return nil, "", fmt.Errorf("unsupported alg %q", h.Alg)
+	}
+}
+
+func verifyES256Proof(proof string) (*dpopClaims, string, error) {
+	var (
+		claims dpopClaims
+		key    ecJWK
+	)
+
+	parser := jwt.NewParser(
+		jwt.WithValidMethods([]string{jwt.SigningMethodES256.Alg()}),
+		// The time claims are checked against the proof window by the
+		// caller, which is not the token leeway the parser would apply.
+		jwt.WithoutClaimsValidation(),
+	)
+
+	_, err := parser.ParseWithClaims(proof, &claims,
+		func(t *jwt.Token) (any, error) {
+			if t.Header["typ"] != dpopType {
+				return nil, errors.New("wrong typ header")
+			}
+
+			raw, ok := t.Header["jwk"].(map[string]any)
+			if !ok {
+				return nil, errors.New("no jwk header")
+			}
+
+			k, err := parseECJWK(raw)
+			if err != nil {
+				return nil, err
+			}
+
+			key = k
+
+			return k.PublicKey()
+		})
+	if err != nil {
+		return nil, "", fmt.Errorf("parse the proof: %w", err)
+	}
+
+	return &claims, key.Thumbprint(), nil
+}
+
+// dpopBase64 is the strict base64url of a composite proof: no padding, no
+// stray trailing bits.
+var dpopBase64 = base64.RawURLEncoding.Strict()
+
+// compositeProofHeader is the protected header of a composite proof. The jwk
+// is kept raw so that its members can be checked exactly.
+type compositeProofHeader struct {
+	Typ  string          `json:"typ"`
+	Alg  string          `json:"alg"`
+	JWK  json.RawMessage `json:"jwk"`
+	Crit json.RawMessage `json:"crit"`
+}
+
+// verifyCompositeProof checks an ML-DSA-65-ES256 proof. Its signature is a
+// composite ML-DSA signature over the JWS signing input with an empty
+// application context. The golang-jwt parser is not used for it, so the
+// composite algorithm is never registered as a JWT signing method and cannot
+// be accepted for an access token.
+func verifyCompositeProof(proof string) (*dpopClaims, string, error) {
+	parts := strings.Split(proof, ".")
+	if len(parts) != 3 {
+		return nil, "", errors.New("not a compact JWS")
+	}
+
+	headerJSON, err := dpopBase64.DecodeString(parts[0])
+	if err != nil {
+		return nil, "", errors.New("invalid header encoding")
+	}
+
+	var header compositeProofHeader
+
+	err = json.Unmarshal(headerJSON, &header)
+	if err != nil {
+		return nil, "", errors.New("invalid header")
+	}
+
+	if header.Typ != dpopType {
+		return nil, "", errors.New("wrong typ header")
+	}
+
+	// RFC 7515 section 4.1.11: no extensions are understood, so a proof
+	// that marks any as critical is refused.
+	if header.Crit != nil {
+		return nil, "", errors.New("unsupported crit header")
+	}
+
+	if header.Alg != DPoPCompositeAlgorithm {
+		return nil, "", fmt.Errorf("unsupported alg %q", header.Alg)
+	}
+
+	if header.JWK == nil {
+		return nil, "", errors.New("no jwk header")
+	}
+
+	jwk, err := parseAKPJWK(header.JWK)
+	if err != nil {
+		return nil, "", err
+	}
+
+	if jwk.Alg != header.Alg {
+		return nil, "", errors.New("the jwk alg does not match the header alg")
+	}
+
+	// Strict: kty AKP, a supported alg, pub strict base64url of exactly
+	// the suite's size with an EC point on the curve.
+	pub, err := jwk.PublicKey()
+	if err != nil {
+		return nil, "", fmt.Errorf("invalid jwk: %w", err)
+	}
+
+	if pub.Suite() != hybridsig.MLDSA65ES256() {
+		return nil, "", errors.New("invalid jwk: wrong suite")
+	}
+
+	sig, err := dpopBase64.DecodeString(parts[2])
+	if err != nil {
+		return nil, "", errors.New("invalid signature encoding")
+	}
+
+	// The JWS signing input; the application context is empty for JWS.
+	signingInput := proof[:len(parts[0])+1+len(parts[1])]
+
+	err = hybridsig.Verify(pub, []byte(signingInput), "", sig)
+	if err != nil {
+		return nil, "", errors.New("invalid signature")
+	}
+
+	claimsJSON, err := dpopBase64.DecodeString(parts[1])
+	if err != nil {
+		return nil, "", errors.New("invalid claims encoding")
+	}
+
+	var claims dpopClaims
+
+	err = json.Unmarshal(claimsJSON, &claims)
+	if err != nil {
+		return nil, "", errors.New("invalid claims")
+	}
+
+	return &claims, pub.Thumbprint(), nil
+}
+
+// akpJWKMembers are the members the jwk of a composite proof has, and the
+// only ones it may have.
+var akpJWKMembers = []string{"kty", "alg", "pub"}
+
+// parseAKPJWK decodes the jwk header of a composite proof. It must be an
+// object with exactly the members kty, alg and pub, all strings: a priv, a kid
+// or any other member is refused rather than ignored, which hybridsig's own
+// parser would not do.
+func parseAKPJWK(raw json.RawMessage) (hybridsig.JWK, error) {
+	var members map[string]json.RawMessage
+
+	err := json.Unmarshal(raw, &members)
+	if err != nil || members == nil {
+		return hybridsig.JWK{}, errors.New("the jwk header is not an object")
+	}
+
+	if len(members) != len(akpJWKMembers) {
+		return hybridsig.JWK{}, errors.New(
+			"the jwk header must have exactly the members kty, alg and pub")
+	}
+
+	values := make(map[string]string, len(akpJWKMembers))
+
+	for _, name := range akpJWKMembers {
+		m, ok := members[name]
+		if !ok {
+			return hybridsig.JWK{}, fmt.Errorf("the jwk header has no %s", name)
+		}
+
+		var v string
+
+		err := json.Unmarshal(m, &v)
+		if err != nil {
+			return hybridsig.JWK{}, fmt.Errorf("the jwk %s is not a string", name)
+		}
+
+		values[name] = v
+	}
+
+	return hybridsig.JWK{
+		Kty: values["kty"],
+		Alg: values["alg"],
+		Pub: values["pub"],
+	}, nil
+}
+
 // sameHTU compares the htu claim with the request URL, ignoring query and
 // fragment as RFC 9449 says.
 func (v *DPoPVerifier) sameHTU(htu string, path string) bool {
@@ -381,8 +579,7 @@ func AccessTokenHash(token string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// ecJWK is a P-256 public key in JWK form, the kind of key a DPoP proof is
-// accepted with: proofs are ES256, which is what a Secure Enclave key signs.
+// ecJWK is a P-256 public key in JWK form, the key of an ES256 proof.
 type ecJWK struct {
 	Kty string
 	Crv string
@@ -475,6 +672,17 @@ func DPoPThumbprint(pub *ecdsa.PublicKey) (string, error) {
 	}
 
 	return k.Thumbprint(), nil
+}
+
+// DPoPThumbprintAKP returns the RFC 7638 thumbprint of a composite
+// ML-DSA-65-ES256 public key, the value a token bound to it carries as
+// cnf.jkt: SHA-256 over {"alg":…,"kty":"AKP","pub":…}.
+func DPoPThumbprintAKP(pub *hybridsig.PublicKey) (string, error) {
+	if pub == nil || pub.Suite() != hybridsig.MLDSA65ES256() {
+		return "", errors.New("the key is not an ML-DSA-65-ES256 key")
+	}
+
+	return pub.Thumbprint(), nil
 }
 
 // VerifyHTTP checks the proof for an HTTP request whose context carries a

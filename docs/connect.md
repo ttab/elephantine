@@ -522,14 +522,30 @@ checked by the middleware against `PublicURL` followed by the request path.
 a bound token whose proof was never checked, however it was mounted.
 
 A proof is accepted when it is the only `DPoP` header; its `typ` is
-`dpop+jwt`; it is ES256, signed with the P-256 key in its `jwk` header, whose
-thumbprint is the token's `cnf.jkt`; its `htm` and `htu` match the request,
+`dpop+jwt`; it is signed with the key in its `jwk` header, whose thumbprint is
+the token's `cnf.jkt`, and that is either ES256 with an EC P-256 key or
+`ML-DSA-65-ES256` with an `AKP` key; its `htm` and `htu` match the request,
 ignoring query and fragment; its `ath` is the hash of the token; and its `iat`
 is no older than `MaxProofAge` and no more than five seconds in the future. A
 refused proof is `unauthenticated`. With a `DPoPOptions.Replay` store, a
 proof's `jti` is also accepted only once per key, and a store that fails
 refuses the call as `internal`; give a store shared by the replicas, since a
 per-replica one lets a proof be replayed against the next replica.
+
+**A composite `ML-DSA-65-ES256` proof** is how elephant-delegate binds
+tokens to the shell's post-quantum device key: an ML-DSA-65 and an ECDSA P-256
+signature over the same input, both of which must verify. Its `jwk` must have
+exactly the members `kty` (`AKP`), `alg` (`ML-DSA-65-ES256`, equal to the
+header `alg`) and `pub`, the strict base64url of the 2017-byte composite public
+key with a P-256 point on the curve; a `kid`, a `priv` or any other member gets
+the proof refused. The signature is the ML-DSA signature followed by the DER
+ECDSA one, with an empty application context; the thumbprint is the RFC 7638
+one over `alg`, `kty` and `pub`, which `rpc.DPoPThumbprintAKP` computes. The
+wire format is written down in elephant-delegate's `docs/device-keys.md`. Which
+kind of key a token may be bound to is the issuer's decision, not the
+verifier's: a token is bound to one thumbprint, and a thumbprint belongs to
+one key of one type. The composite algorithm is accepted for proofs only,
+never for the access token itself.
 
 **`MaxProofAge` is per service, and the default of a minute is for proofs made
 just before the call.** That is what RFC 9449 assumes and what an interactive

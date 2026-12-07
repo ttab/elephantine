@@ -7,6 +7,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"github.com/ttab/elephantine/internal/testservice/testserviceconnect"
 	"github.com/ttab/elephantine/rpc"
 	"github.com/ttab/elephantine/test"
+	"github.com/ttab/hybridsig"
 )
 
 const (
@@ -36,6 +38,12 @@ const (
 	publicURL = "https://stream.example.com"
 	// reasonWrongHTU is in the error for a proof made for another URL.
 	reasonWrongHTU = "wrong htu"
+	// Further reasons the refusal of a proof gives.
+	reasonWrongATH     = "wrong ath"
+	reasonWrongTyp     = "wrong typ"
+	reasonKeyMismatch  = "not signed with the key"
+	reasonJWKMembers   = "exactly the members"
+	reasonBadSignature = "invalid signature"
 )
 
 // delegate is an elephant-delegate stand-in: the signing key of the tokens,
@@ -130,6 +138,12 @@ type proof struct {
 	Scheme string
 	// Tamper changes the proof before it is signed.
 	Tamper func(header map[string]any, claims jwt.MapClaims)
+	// Composite signs an ML-DSA-65-ES256 proof with this key, with the
+	// key as an AKP jwk, instead of an ES256 one. Key, Alg and SignKey are
+	// ignored.
+	Composite *hybridsig.PrivateKey
+	// MutateSignature changes the composite signature after signing.
+	MutateSignature func(sig []byte) []byte
 }
 
 // dpopTransport authorizes every request with a bound token and a DPoP proof
@@ -203,16 +217,22 @@ func (tr *dpopTransport) sign(r *http.Request) string {
 		jti = uuid.NewString()
 	}
 
-	raw, err := key.PublicKey.Bytes()
-	test.Mustf(tr.t, err, "encode the proof key")
-
-	proofToken := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{
+	claims := jwt.MapClaims{
 		"jti": jti,
 		"htm": method,
 		"htu": htu,
 		"iat": time.Now().Add(-p.Age).Unix(),
 		"ath": rpc.AccessTokenHash(token),
-	})
+	}
+
+	if p.Composite != nil {
+		return tr.signComposite(p, claims)
+	}
+
+	raw, err := key.PublicKey.Bytes()
+	test.Mustf(tr.t, err, "encode the proof key")
+
+	proofToken := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
 
 	proofToken.Header["typ"] = "dpop+jwt"
 	proofToken.Header["jwk"] = map[string]any{
@@ -240,6 +260,43 @@ func (tr *dpopTransport) sign(r *http.Request) string {
 	test.Mustf(tr.t, err, "sign the proof")
 
 	return signed
+}
+
+// signComposite makes an ML-DSA-65-ES256 proof with the claims.
+func (tr *dpopTransport) signComposite(p proof, claims jwt.MapClaims) string {
+	jwk := p.Composite.PublicKey().JWK("")
+
+	header := map[string]any{
+		"typ": "dpop+jwt",
+		"alg": rpc.DPoPCompositeAlgorithm,
+		"jwk": map[string]any{
+			"kty": jwk.Kty,
+			"alg": jwk.Alg,
+			"pub": jwk.Pub,
+		},
+	}
+
+	if p.Tamper != nil {
+		p.Tamper(header, claims)
+	}
+
+	h, err := json.Marshal(header)
+	test.Mustf(tr.t, err, "encode the proof header")
+
+	c, err := json.Marshal(claims)
+	test.Mustf(tr.t, err, "encode the proof claims")
+
+	input := base64.RawURLEncoding.EncodeToString(h) + "." +
+		base64.RawURLEncoding.EncodeToString(c)
+
+	sig, err := p.Composite.Sign([]byte(input), "")
+	test.Mustf(tr.t, err, "sign the proof")
+
+	if p.MutateSignature != nil {
+		sig = p.MutateSignature(sig)
+	}
+
+	return input + "." + base64.RawURLEncoding.EncodeToString(sig)
 }
 
 // boundClients returns one client per protocol that sends the token with a
@@ -311,11 +368,11 @@ func TestDPoPBoundToken(t *testing.T) {
 		reason string
 	}{
 		"no_proof":        {proof{Skip: true}, "no proof was given"},
-		"other_key":       {proof{Key: otherKey}, "not signed with the key"},
+		"other_key":       {proof{Key: otherKey}, reasonKeyMismatch},
 		"wrong_method":    {proof{Method: http.MethodPut}, "wrong htm"},
 		"wrong_url":       {proof{URL: publicURL + "/other.Service/Echo"}, reasonWrongHTU},
 		"wrong_host":      {proof{URL: "https://elsewhere.example.com/x"}, reasonWrongHTU},
-		"other_token":     {proof{Token: "another-token"}, "wrong ath"},
+		"other_token":     {proof{Token: "another-token"}, reasonWrongATH},
 		"stale":           {proof{Age: 10 * time.Minute}, "iat outside"},
 		"from_the_future": {proof{Age: -time.Minute}, "iat outside"},
 	}
