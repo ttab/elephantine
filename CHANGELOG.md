@@ -14,7 +14,7 @@ Changes:
   `DPoPThumbprintAKP` gives such a key's `cnf.jkt`. Access tokens are
   unaffected: the composite algorithm is not a JWT signing method. See
   [elephant-delegate tokens and DPoP](docs/connect.md#elephant-delegate-tokens-and-dpop).
-  Dependency: `github.com/ttab/hybridsig` v0.1.0.
+  Dependency: `github.com/ttab/hybridsig` v0.1.0. (#287)
 
 ## [v0.33.0] - 2026-11-27
 
