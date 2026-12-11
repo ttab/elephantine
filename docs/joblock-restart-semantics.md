@@ -106,12 +106,18 @@ Two details keep the budget honest:
   runtime. A replica that polls for twenty minutes and then fails instantly
   would otherwise look healthy on every cycle.
 - **Losing the lock is not a failure, and does not spend the budget.** Lock
-  loss cancels the function's context, so it surfaces as `context.Canceled`,
+  loss cancels the function's context with `joblock.ErrLockLost` as its cause
+  (`context.Cause`), and `RunWithContext` reports the run as `ErrLockLost`,
   which is not counted — and neither is the time that run held the lock for,
   since the job was not failing while it ran. A lock that ping-pongs between
   replicas therefore cannot exhaust the budget and take the service down,
   which it could if the budget were wall clock: the length of a lock hold is
   not the caller's to choose, so no `GiveUpAfter` would be safe.
+- **Only the loss of the lock is exempt.** Every other error the function
+  returns counts, including a `context.DeadlineExceeded` from a deadline it set
+  on its own work. Until v0.34.0 any context error was taken for the loss of
+  the lock, so a job that timed out on every pass restarted forever without
+  spending its budget.
 
 The returned error is the caller's to handle, which in practice means the
 `elephantine.ErrGroup` the worker runs under: a `Go` task restarts with the
@@ -132,18 +138,31 @@ own panic containment to avoid crashing the service.
 - `pg_job_lock_transitions_total{name,state}` — lock state changes. A
   sustained rate is lock churn, which also catches a lock ping-ponging between
   replicas.
-- `pg_job_lock_restarts_total{name}` — restarts after an error return, the
-  direct signal that a job is failing. Alert on a sustained non-zero
+- `pg_job_lock_restarts_total{name}` — restarts after a failing return, the
+  direct signal that a job is failing. A run ended by the loss of the lock is
+  not counted here; it is logged at warn as `lost the job lock while running
+  <service>` and shows in `pg_job_lock_transitions_total{state="lost"}`. Alert on a sustained non-zero
   `rate(pg_job_lock_restarts_total[5m])`; see
   [job lock alerting](metrics.md#job-lock-alerting).
 
 ## Notes for call sites
 
-- **Prefer `joblock.Run` to `joblock.Lock.RunWithContext`.** The one-shot API gives
-  the caller no way to distinguish lock loss from a shutdown — both arrive as a
-  cancelled context — so a task that treats cancellation as a graceful stop
+- **Prefer `joblock.Run` to `joblock.Lock.RunWithContext`.** The one-shot API
+  runs the function once and leaves contending for the lock again to the
+  caller. A caller that uses it anyway tells the loss of the lock from a
+  shutdown by `errors.Is(err, joblock.ErrLockLost)`, never by testing for a
+  cancelled context; a task that treats every cancellation as a graceful stop
   exits silently on lock loss and leaves the service running without that
   subsystem.
+- **Bound each pass of the work with a deadline of its own.** Holding the lock
+  says nothing about whether the job is making progress: the lock is pinged
+  from its own goroutine, so a job stuck on a database call that never returns
+  keeps the lock, and every other replica waits for it, indefinitely. Give each
+  pass a `context.WithTimeout` well beyond its normal duration and return the
+  error when it fires. The run then counts as a failure, the lock is released
+  for another replica, and a job that keeps timing out reaches `GiveUpAfter`.
+  Return the error as it is; there is no need to disguise a
+  `context.DeadlineExceeded`.
 - **Retry in place for transient failures.** Returning an error costs a lock
   release and re-acquisition, so a worker that can retry a failed batch
   without giving up the lock should still do so. The error return is for

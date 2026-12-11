@@ -4,6 +4,39 @@ All notable changes to this library from v0.26.0 onwards are documented here.
 The entries below are derived from release tags; see the linked PRs for full
 detail.
 
+## [v0.34.0] - Unreleased
+
+**Behaviour change (job locks):** a run cut short by the loss of the lock is
+now reported as `joblock.ErrLockLost`, and it is the only error `joblock.Run`
+exempts from the failure budget. Before, every `context.Canceled` and
+`context.DeadlineExceeded` was taken for the loss of the lock, so a job that
+bounded its own work with a deadline and timed out on every pass restarted
+forever without spending `GiveUpAfter`. Such a timeout now counts as a failure.
+`Lock.RunWithContext` cancels the function's context with `ErrLockLost` as its
+cause, and returns an error matching it, joined with the function's own,
+where it used to return the function's error alone. A caller of
+`RunWithContext` that recognised the loss of the lock by a cancelled context
+checks `errors.Is(err, joblock.ErrLockLost)` instead. See
+[the failure budget](docs/joblock-restart-semantics.md#the-failure-budget).
+(#288)
+
+**Behaviour change (job lock metrics):** `pg_job_lock_restarts_total` no
+longer counts runs ended by the loss of the lock, which are logged at warn as
+`lost the job lock while running <service>` instead of at error as a failure.
+The loss stays visible in `pg_job_lock_transitions_total{state="lost"}`.
+
+Changes:
+
+- A function whose lock is released under it is now always cancelled. When
+  the lock loop exited without sending a final state, the holder read the
+  closed channel's zero value as no change and left the function running
+  without the lock. (#288)
+- `docs/joblock-restart-semantics.md` asks job authors to give each pass of
+  their work a deadline of its own, since a job stuck on a call that never
+  returns keeps its lock indefinitely. See
+  [notes for call sites](docs/joblock-restart-semantics.md#notes-for-call-sites).
+  (#288)
+
 ## [v0.33.0] - 2026-11-27
 
 Changes:

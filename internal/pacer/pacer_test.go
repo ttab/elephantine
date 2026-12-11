@@ -3,6 +3,7 @@ package pacer_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -290,25 +291,33 @@ func TestPacerOnlyResetsBudgetOnHealthyRuns(t *testing.T) {
 	}
 }
 
-// TestPacerIgnoresCancellation verifies that a run cut short because the job
-// lock was lost doesn't count towards the failure budget, and that a pacer
-// without the exemption does count it.
-func TestPacerIgnoresCancellation(t *testing.T) {
+// errInterrupted stands in for joblock.ErrLockLost: the error a supervisor
+// reports for a run that was cut short from outside.
+var errInterrupted = errors.New("interrupted")
+
+func interrupted(err error) bool {
+	return errors.Is(err, errInterrupted)
+}
+
+// TestPacerIgnoresInterruptions verifies that a run the Interrupted predicate
+// recognises doesn't count towards the failure budget, and that a pacer
+// without the predicate does count it.
+func TestPacerIgnoresInterruptions(t *testing.T) {
 	p := newPacer(t, pacer.Options{
-		GiveUpAfter:        10 * time.Minute,
-		HealthyRuntime:     5 * time.Minute,
-		MinRuntime:         time.Second,
-		IgnoreCancellation: true,
+		GiveUpAfter:    10 * time.Minute,
+		HealthyRuntime: 5 * time.Minute,
+		MinRuntime:     time.Second,
+		Interrupted:    interrupted,
 	})
 
 	for i := range 100 {
-		_, giveUp := p.Pace(time.Minute, context.Canceled)
+		_, giveUp := p.Pace(time.Minute, errInterrupted)
 		if giveUp != nil {
 			t.Fatalf("iteration %d: unexpected give up: %v", i, giveUp)
 		}
 	}
 
-	// Without the exemption a cancellation is an ordinary failure.
+	// Without the predicate an interruption is an ordinary failure.
 	p = newPacer(t, pacer.Options{
 		GiveUpAfter:    10 * time.Minute,
 		HealthyRuntime: 5 * time.Minute,
@@ -316,11 +325,35 @@ func TestPacerIgnoresCancellation(t *testing.T) {
 	})
 
 	for range 10 {
-		pace(t, p, time.Minute, context.DeadlineExceeded)
+		pace(t, p, time.Minute, errInterrupted)
 	}
 
-	if _, giveUp := p.Pace(time.Minute, context.DeadlineExceeded); giveUp == nil {
-		t.Fatal("expected a cancellation to count as a failure")
+	if _, giveUp := p.Pace(time.Minute, errInterrupted); giveUp == nil {
+		t.Fatal("expected an interruption to count as a failure")
+	}
+}
+
+// TestPacerCountsOwnDeadline verifies that a task that ran into a deadline it
+// set on its own work is failing, even with an Interrupted predicate in place.
+// The pacer used to exempt every context error, which let a task that hung on
+// a dependency and timed out on every pass restart forever without spending
+// its budget.
+func TestPacerCountsOwnDeadline(t *testing.T) {
+	p := newPacer(t, pacer.Options{
+		GiveUpAfter:    10 * time.Minute,
+		HealthyRuntime: 5 * time.Minute,
+		MinRuntime:     time.Second,
+		Interrupted:    interrupted,
+	})
+
+	timedOut := fmt.Errorf("build eventlog: %w", context.DeadlineExceeded)
+
+	for range 10 {
+		pace(t, p, time.Minute, timedOut)
+	}
+
+	if _, giveUp := p.Pace(time.Minute, timedOut); giveUp == nil {
+		t.Fatal("expected a task's own deadline to count as a failure")
 	}
 }
 
@@ -333,9 +366,9 @@ func TestPacerLockChurnDoesNotSpendBudget(t *testing.T) {
 	errFail := errors.New("db hiccup")
 
 	p := newPacer(t, pacer.Options{
-		GiveUpAfter:        20 * time.Minute,
-		HealthyRuntime:     5 * time.Minute,
-		IgnoreCancellation: true,
+		GiveUpAfter:    20 * time.Minute,
+		HealthyRuntime: 5 * time.Minute,
+		Interrupted:    interrupted,
 	})
 
 	pace(t, p, time.Second, errFail)
@@ -343,7 +376,7 @@ func TestPacerLockChurnDoesNotSpendBudget(t *testing.T) {
 	// Seven three-minute holds, each ended by the loss of the lock: too
 	// short to be healthy, and adding up to more than the budget.
 	for i := range 7 {
-		_, giveUp := p.Pace(3*time.Minute, context.Canceled)
+		_, giveUp := p.Pace(3*time.Minute, errInterrupted)
 		if giveUp != nil {
 			t.Fatalf("lock loss %d: unexpected give up: %v", i+1, giveUp)
 		}

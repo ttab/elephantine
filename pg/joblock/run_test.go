@@ -8,6 +8,7 @@ import (
 
 	"github.com/ttab/elephantine"
 	"github.com/ttab/elephantine/internal/pacer"
+	"github.com/ttab/elephantine/pg/joblock"
 )
 
 // TestPanickingRunCountsAsFailure verifies that a panic in the guarded
@@ -24,9 +25,13 @@ func TestPanickingRunCountsAsFailure(t *testing.T) {
 		t.Fatalf("expected a recovered panic error, got: %v", err)
 	}
 
-	// IgnoreCancellation is how Run configures the pacer, and a recovered
-	// panic must not be mistaken for the loss of the lock.
-	p, optErr := pacer.New(pacer.Options{IgnoreCancellation: true})
+	// This is how Run configures the pacer, and a recovered panic must not
+	// be mistaken for the loss of the lock.
+	p, optErr := pacer.New(pacer.Options{
+		Interrupted: func(err error) bool {
+			return errors.Is(err, joblock.ErrLockLost)
+		},
+	})
 	if optErr != nil {
 		t.Fatalf("create pacer: %v", optErr)
 	}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/ttab/elephantine/internal/pacer"
 	"github.com/ttab/elephantine/pg"
 	"github.com/ttab/elephantine/pg/joblock/internal/postgres"
 	"github.com/ttab/eltest"
@@ -218,4 +219,111 @@ SELECT EXISTS (
 	}
 
 	t.Fatal("timed out waiting for the loser to block on the winner's insert")
+}
+
+// TestLostLockIsReported verifies that a lock taken over by another instance
+// while the function runs cancels its context with ErrLockLost as the cause,
+// and that the run is reported as ErrLockLost, which Run does not count as a
+// failure.
+func TestLostLockIsReported(t *testing.T) {
+	pool := testPool(t)
+	jl := testLock(t, pool, "lost")
+
+	err := jl.RunWithContext(t.Context(), func(ctx context.Context) error {
+		// What a steal leaves behind: the row names another holder,
+		// so our next ping matches nothing.
+		_, err := pool.Exec(ctx, `
+UPDATE job_lock SET holder = 'someone-else' WHERE name = $1`, "lost")
+		if err != nil {
+			return fmt.Errorf("hand the lock to someone else: %w", err)
+		}
+
+		select {
+		case <-ctx.Done():
+		case <-time.After(5 * time.Second):
+			return errors.New("still running after the lock was taken over")
+		}
+
+		if !errors.Is(context.Cause(ctx), ErrLockLost) {
+			return fmt.Errorf("cancelled with cause %w, not the loss of the lock",
+				context.Cause(ctx))
+		}
+
+		return ctx.Err()
+	})
+	if !errors.Is(err, ErrLockLost) {
+		t.Fatalf("expected ErrLockLost, got: %v", err)
+	}
+
+	if !lostLock(err) {
+		t.Fatal("Run would count the loss of the lock as a failure")
+	}
+}
+
+// TestOwnDeadlineIsAFailure verifies that a function which bounds its own
+// work with a deadline, and runs into it while holding the lock, is reported
+// with its own error and counted as failing. This is the shape of a job that
+// hangs on a dependency: before ErrLockLost the deadline was indistinguishable
+// from the loss of the lock, so such a job restarted forever without ever
+// spending its failure budget.
+func TestOwnDeadlineIsAFailure(t *testing.T) {
+	pool := testPool(t)
+	jl := testLock(t, pool, "deadline")
+
+	err := jl.RunWithContext(t.Context(), func(ctx context.Context) error {
+		passCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
+
+		_, err := pool.Exec(passCtx, "SELECT pg_sleep(5)")
+		if err != nil {
+			return fmt.Errorf("run the pass: %w", err)
+		}
+
+		return errors.New("the pass outlived its deadline")
+	})
+
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected the function's own deadline, got: %v", err)
+	}
+
+	if lostLock(err) {
+		t.Fatal("a deadline the function set itself was reported as the loss of the lock")
+	}
+
+	p, optErr := pacer.New(pacer.Options{Interrupted: lostLock})
+	eltest.Must(t, optErr, "create the pacer")
+
+	_, giveUp := p.Pace(time.Second, err)
+	eltest.Must(t, giveUp, "pace the run")
+
+	if p.Failures() != 1 {
+		t.Fatalf("expected the timed out run to count as a failure, got %d failures",
+			p.Failures())
+	}
+}
+
+// TestShutdownIsNotLockLoss verifies that cancelling the context passed to
+// RunWithContext, as a shutdown does, is not reported as the loss of the
+// lock.
+func TestShutdownIsNotLockLoss(t *testing.T) {
+	pool := testPool(t)
+	jl := testLock(t, pool, "shutdown")
+
+	ctx, cancel := context.WithCancel(t.Context())
+
+	err := jl.RunWithContext(ctx, func(ctx context.Context) error {
+		cancel()
+
+		<-ctx.Done()
+
+		return ctx.Err()
+	})
+
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected a cancellation, got: %v", err)
+	}
+
+	if errors.Is(err, ErrLockLost) {
+		t.Fatal("a shutdown was reported as the loss of the lock")
+	}
 }

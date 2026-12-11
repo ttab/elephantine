@@ -2,6 +2,7 @@ package joblock
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -39,7 +40,10 @@ import (
 // fails fast reaches it in about the time it names, rather than accruing
 // failures forever. A run cut short by the loss of the lock is not a failure,
 // and the time it held the lock for is not spent from the budget either — a
-// lock that ping-pongs between replicas cannot take the service down.
+// lock that ping-pongs between replicas cannot take the service down. Only
+// the loss of the lock is exempt: the function's own errors count, including
+// a context.DeadlineExceeded from a deadline it set on its own work, which is
+// how a job that hangs is made to fail rather than to hold the lock forever.
 //
 // A GiveUpAfter that is not longer than HealthyRuntime is rejected, since
 // only a run of that length clears the budget.
@@ -61,7 +65,8 @@ func Run(
 		prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "pg_job_lock_restarts_total",
 			Help: "Restarts of a job lock guarded function after " +
-				"an error return. A sustained rate means the " +
+				"a failing return, not counting runs ended by " +
+				"the loss of the lock. A sustained rate means the " +
 				"job is failing persistently and only being " +
 				"kept alive by restart backoff.",
 		}, []string{jobLockNameLabel}))
@@ -71,16 +76,18 @@ func Run(
 
 	restarts := restartsVec.WithLabelValues(lockName)
 
-	// A run cut short by the loss of the lock surfaces as a cancellation,
-	// and must not count as a failure: a lock that ping-pongs between
-	// replicas would otherwise take the service down with it.
+	// A run cut short by the loss of the lock must not count as a failure:
+	// a lock that ping-pongs between replicas would otherwise take the
+	// service down with it. RunWithContext reports it as ErrLockLost, which
+	// the function's own errors never match, so a function that times out
+	// on its own deadline is still counted as failing.
 	restartPacer, err := pacer.New(pacer.Options{
-		GiveUpAfter:        options.GiveUpAfter,
-		HealthyRuntime:     options.HealthyRuntime,
-		BackoffFloor:       options.BackoffFloor,
-		BackoffCeil:        options.BackoffCeil,
-		MinRuntime:         options.MinRuntime,
-		IgnoreCancellation: true,
+		GiveUpAfter:    options.GiveUpAfter,
+		HealthyRuntime: options.HealthyRuntime,
+		BackoffFloor:   options.BackoffFloor,
+		BackoffCeil:    options.BackoffCeil,
+		MinRuntime:     options.MinRuntime,
+		Interrupted:    lostLock,
 	})
 	if err != nil {
 		return fmt.Errorf("invalid restart options: %w", err)
@@ -106,7 +113,12 @@ func Run(
 
 			return elephantine.CallWithRecover(ctx, fn)
 		})
-		if err != nil {
+		switch {
+		case lostLock(err):
+			logger.WarnContext(ctx,
+				fmt.Sprintf("lost the job lock while running %s", serviceName),
+				elephantine.LogKeyError, err)
+		case err != nil:
 			restarts.Inc()
 
 			logger.ErrorContext(ctx,
@@ -136,4 +148,10 @@ func Run(
 		case <-timer.C:
 		}
 	}
+}
+
+// lostLock reports whether a run ended because the job lock was lost rather
+// than because the function failed.
+func lostLock(err error) bool {
+	return errors.Is(err, ErrLockLost)
 }

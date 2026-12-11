@@ -175,7 +175,8 @@ What the series do not cover:
 ## Job lock alerting
 
 `pg_job_lock_restarts_total{name}` counts restarts of a
-`joblock.Run`-supervised function after an error return. Restart
+`joblock.Run`-supervised function after a failing return; a run ended by the
+loss of the lock is not one. Restart
 pacing keeps a failing worker from hammering the shared database, but it
 does not make the worker healthy — alert on a sustained non-zero
 `rate(pg_job_lock_restarts_total[5m])`.

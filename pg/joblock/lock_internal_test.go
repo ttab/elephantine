@@ -1,6 +1,9 @@
 package joblock
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -42,5 +45,47 @@ func TestNextPingWaitHealthy(t *testing.T) {
 
 	if wait < interval-time.Second || wait > interval {
 		t.Fatalf("expected wait close to %s, got %s", interval, wait)
+	}
+}
+
+// TestClosedStateChannelIsLockLoss verifies that the lock loop exiting
+// without a final state cancels the function. The loop closes its state
+// channel when it returns, and it returns without sending a state when the
+// channel is full. The closed channel's zero value is StateNone, which the
+// holder ignores, so it used to leave the function running after the lock
+// had been released under it.
+func TestClosedStateChannelIsLockLoss(t *testing.T) {
+	jl := Lock{
+		out:       make(chan State, 1),
+		abort:     make(chan struct{}),
+		cleanedUp: make(chan struct{}),
+		timeout:   100 * time.Millisecond,
+	}
+
+	// Stand in for the lock loop: the test drives the state channel
+	// itself, and there is nothing to clean up.
+	jl.once.Do(func() {})
+	close(jl.cleanedUp)
+
+	jl.out <- StateHeld
+
+	err := jl.RunWithContext(t.Context(), func(ctx context.Context) error {
+		close(jl.out)
+
+		select {
+		case <-ctx.Done():
+		case <-time.After(5 * time.Second):
+			return errors.New("still running after the lock loop exited")
+		}
+
+		if !errors.Is(context.Cause(ctx), ErrLockLost) {
+			return fmt.Errorf("cancelled with cause %w, not the loss of the lock",
+				context.Cause(ctx))
+		}
+
+		return ctx.Err()
+	})
+	if !errors.Is(err, ErrLockLost) {
+		t.Fatalf("expected ErrLockLost, got: %v", err)
 	}
 }
