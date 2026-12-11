@@ -254,9 +254,22 @@ func (jl *Lock) run() {
 	jl.once.Do(jl.loop)
 }
 
+// ErrLockLost is the cause the function's context is cancelled with when the
+// job lock is lost while it runs, and RunWithContext returns an error matching
+// it when the function returned after that. It is how a run cut short by the
+// loss of the lock is told apart from one that failed: the function's own
+// errors, including a context.DeadlineExceeded from a deadline it set itself,
+// never match it.
+var ErrLockLost = errors.New("job lock lost")
+
 // RunWithContext runs the provided function once the job lock has been
 // acquired. The context provided to the function will be cancelled if the job
-// lock is lost.
+// lock is lost, with ErrLockLost as its cause (see context.Cause).
+//
+// If the lock was lost while the function ran, the returned error matches
+// ErrLockLost, joined with whatever the function returned. Otherwise it is the
+// function's own error, unchanged. A cancellation of ctx itself, such as a
+// shutdown, is not the loss of the lock and does not produce ErrLockLost.
 //
 // The function is run at most once: when it returns the lock is released,
 // and the Lock cannot be reused. Use Run for supervised
@@ -265,8 +278,8 @@ func (jl *Lock) RunWithContext(
 	ctx context.Context,
 	fn func(ctx context.Context) error,
 ) error {
-	waitCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	waitCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 
 	acquiredLock := make(chan struct{})
 
@@ -274,16 +287,33 @@ func (jl *Lock) RunWithContext(
 		go jl.run()
 
 		defer jl.Stop()
-		defer cancel()
 
 		for {
 			select {
 			case <-jl.abort:
+				// Stopped from outside: the lock is being
+				// released under the function.
+				cancel(ErrLockLost)
+
 				return
-			case state := <-jl.out:
+			case state, ok := <-jl.out:
+				// The lock loop closes the channel when it
+				// exits, and it can exit without sending a
+				// final state. Reading the zero value from the
+				// closed channel would look like StateNone
+				// forever and leave the function running
+				// without the lock.
+				if !ok {
+					cancel(ErrLockLost)
+
+					return
+				}
+
 				switch state {
 				case StateNone:
 				case StateLost, StateReleased:
+					cancel(ErrLockLost)
+
 					return
 				case StateHeld:
 					close(acquiredLock)
@@ -296,7 +326,13 @@ func (jl *Lock) RunWithContext(
 
 	select {
 	case <-acquiredLock:
-		return fn(waitCtx)
+		err := fn(waitCtx)
+
+		if errors.Is(context.Cause(waitCtx), ErrLockLost) {
+			return errors.Join(ErrLockLost, err)
+		}
+
+		return err
 	case <-waitCtx.Done():
 		return nil
 	}

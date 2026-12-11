@@ -5,8 +5,6 @@
 package pacer
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"math/rand/v2"
 	"time"
@@ -39,11 +37,15 @@ type Options struct {
 	// returns faster is padded out to it, and a run that reaches it
 	// resets the backoff.
 	MinRuntime time.Duration
-	// IgnoreCancellation makes a run that ended in a context cancellation
-	// count as neither a failure nor a success, and keeps the time it
-	// lasted out of the failure budget. joblock.Run sets it: there a
-	// cancellation means the lock was lost, not that the job failed.
-	IgnoreCancellation bool
+	// Interrupted reports whether an error return means the run was cut
+	// short from outside rather than that the task failed. Such a run
+	// counts as neither a failure nor a success, and the time it lasted is
+	// kept out of the failure budget. joblock.Run sets it to recognise the
+	// loss of the lock, which it reports as joblock.ErrLockLost. It is a
+	// predicate rather than a test for context cancellation because a task
+	// that bounds its own work with a deadline fails with exactly the error
+	// a cancellation produces, and that failure has to count.
+	Interrupted func(err error) bool
 }
 
 // withDefaults substitutes the default for every duration that isn't a usable
@@ -137,18 +139,19 @@ func (p *Pacer) Failures() int {
 // restarted. The budget is the time the task has been broken: the failing runs
 // and the waits between them, starting at the first failure of the streak, and
 // cleared only by a run that reached HealthyRuntime. A run that is neither —
-// a nil return too short to be healthy, or, with IgnoreCancellation, one ended
-// by the loss of a lock — leaves the streak open but spends nothing, since the
-// task was not failing while it ran. The backoff, in contrast, resets after any
-// run that reached MinRuntime: it is there to pace a task that is failing right
-// now, not to judge its health.
+// a nil return too short to be healthy, or one that Options.Interrupted says
+// was cut short from outside, such as by the loss of a lock — leaves the
+// streak open but spends nothing, since the task was not failing while it
+// ran. The backoff, in contrast, resets after any run that reached
+// MinRuntime: it is there to pace a task that is failing right now, not to
+// judge its health.
 func (p *Pacer) Pace(runtime time.Duration, err error) (time.Duration, error) {
 	if p.backoff == 0 || runtime >= p.opts.MinRuntime {
 		p.backoff = p.opts.BackoffFloor
 	}
 
 	failed := err != nil &&
-		(!p.opts.IgnoreCancellation || !isCancellation(err))
+		(p.opts.Interrupted == nil || !p.opts.Interrupted(err))
 
 	// A run that lasted long enough to be considered healthy clears the
 	// streak, even if it ended in an error. If it did end in one, that
@@ -203,10 +206,4 @@ func (p *Pacer) jitter() time.Duration {
 
 	//nolint:gosec // G404: jitter is not security sensitive.
 	return half + rand.N(half)
-}
-
-// isCancellation reports whether the error is a context cancellation.
-func isCancellation(err error) bool {
-	return errors.Is(err, context.Canceled) ||
-		errors.Is(err, context.DeadlineExceeded)
 }
