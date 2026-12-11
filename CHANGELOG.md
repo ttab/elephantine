@@ -4,7 +4,7 @@ All notable changes to this library from v0.26.0 onwards are documented here.
 The entries below are derived from release tags; see the linked PRs for full
 detail.
 
-## [v0.34.0] - Unreleased
+## [v0.34.0] - 2026-12-11
 
 **Behaviour change (job locks):** a run cut short by the loss of the lock is
 now reported as `joblock.ErrLockLost`, and it is the only error `joblock.Run`
