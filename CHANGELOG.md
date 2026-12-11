@@ -18,6 +18,7 @@ where it used to return the function's error alone. A caller of
 `RunWithContext` that recognised the loss of the lock by a cancelled context
 checks `errors.Is(err, joblock.ErrLockLost)` instead. See
 [the failure budget](docs/joblock-restart-semantics.md#the-failure-budget).
+(#288)
 
 **Behaviour change (job lock metrics):** `pg_job_lock_restarts_total` no
 longer counts runs ended by the loss of the lock, which are logged at warn as
@@ -29,11 +30,12 @@ Changes:
 - A function whose lock is released under it is now always cancelled. When
   the lock loop exited without sending a final state, the holder read the
   closed channel's zero value as no change and left the function running
-  without the lock.
+  without the lock. (#288)
 - `docs/joblock-restart-semantics.md` asks job authors to give each pass of
   their work a deadline of its own, since a job stuck on a call that never
   returns keeps its lock indefinitely. See
   [notes for call sites](docs/joblock-restart-semantics.md#notes-for-call-sites).
+  (#288)
 
 ## [v0.33.0] - 2026-11-27
 
