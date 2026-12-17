@@ -22,7 +22,7 @@ const (
 	// with it and the golden files are regenerated.
 	bufVersion         = "v1.72.0"
 	protocGenGoVersion = "v1.36.12"
-	connectVersion     = "v1.20.0"
+	connectVersion     = "v1.21.1"
 
 	// basePackage is the import path of the testdata directory. The fixture
 	// is generated into a subdirectory of it per variant, so that the two
