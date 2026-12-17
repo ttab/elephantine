@@ -17,8 +17,8 @@ require (
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
 	github.com/ryanuber/go-glob v1.0.0
-	github.com/ttab/eltest v0.6.0
-	github.com/ttab/mage v0.17.1
+	github.com/ttab/eltest v0.6.1
+	github.com/ttab/mage v0.17.2
 	github.com/twitchtv/twirp v8.1.3+incompatible
 	github.com/urfave/cli/v3 v3.15.2
 	golang.org/x/oauth2 v0.38.0

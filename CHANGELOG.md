@@ -4,13 +4,13 @@ All notable changes to this library from v0.26.0 onwards are documented here.
 The entries below are derived from release tags; see the linked PRs for full
 detail.
 
-## [v0.34.1] - Unreleased
+## [v0.34.1] - 2026-12-17
 
 Changes:
 
 - Dependency upgrades: connect to v1.21.1, golang-jwt to v5.4.0, keyfunc to
   v3.9.2, pgx to v5.13.0, client_golang to v1.25.0, urfave/cli to v3.15.2 and
-  mage to v0.17.1.
+  mage to v0.17.2. (#289)
 
 ## [v0.34.0] - 2026-12-11
 
