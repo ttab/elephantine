@@ -855,7 +855,7 @@ func (so *ServiceOptions) AddLoggingHooks(
 }
 
 // AddMetricsHooks adds the RPC metrics to both stacks. The options are the ones
-// that configure the Twirp hooks; the customer function and the test latency
+// that configure the Twirp hooks; the org function and the test latency
 // are passed on to the Connect interceptor so that the two report the same
 // label values, and WithTwirpMetricsRegisterer overrides the registerer for
 // both.
@@ -864,7 +864,7 @@ func (so *ServiceOptions) AddMetricsHooks(
 ) error {
 	opt := TwirpMetricsOptions{
 		reg: reg,
-		contextCustomer: func(_ context.Context) string {
+		contextOrg: func(_ context.Context) string {
 			return ""
 		},
 	}
@@ -876,14 +876,14 @@ func (so *ServiceOptions) AddMetricsHooks(
 	hooks, err := newTwirpMetricsHooks(
 		WithTwirpMetricsRegisterer(opt.reg),
 		WithTwirpMetricsStaticTestLatency(opt.testLatency),
-		WithTwirpMetricsCustomerFunc(opt.contextCustomer),
+		WithTwirpMetricsOrgFunc(opt.contextOrg),
 	)
 	if err != nil {
 		return err
 	}
 
 	interceptor, err := rpc.MetricsInterceptor(opt.reg,
-		rpc.WithMetricsCustomerFunc(opt.contextCustomer),
+		rpc.WithMetricsOrgFunc(opt.contextOrg),
 		rpc.WithMetricsStaticTestLatency(opt.testLatency),
 	)
 	if err != nil {
@@ -904,7 +904,7 @@ func (so *ServiceOptions) AddMetricsHooks(
 	refusals := so.refusals()
 
 	refusals.metrics = collectors
-	refusals.customer = opt.contextCustomer
+	refusals.org = opt.contextOrg
 
 	return nil
 }
@@ -1125,9 +1125,9 @@ func (so *ServiceOptions) refusals() *refusalObserver {
 // not touch rpc_requests_total: a refused call has always been counted as a
 // response and not as a request.
 type refusalObserver struct {
-	logger   *slog.Logger
-	metrics  *rpcmetrics.Metrics
-	customer func(ctx context.Context) string
+	logger  *slog.Logger
+	metrics *rpcmetrics.Metrics
+	org     func(ctx context.Context) string
 }
 
 // refuse answers the request with the error, in the protocol the caller is
@@ -1176,17 +1176,17 @@ func (o *refusalObserver) observe(
 		return
 	}
 
-	var customer string
+	var org string
 
-	if o.customer != nil {
-		customer = o.customer(ctx)
+	if o.org != nil {
+		org = o.org(ctx)
 	}
 
 	// rpc.ResponseStatus is the Connect status mapping, which the codes the
 	// middleware refuses a request with — unauthenticated, and internal for
 	// a broken parser — are answered with on both stacks.
 	o.metrics.Responses.WithLabelValues(
-		service, method, rpc.ResponseStatus(err, protocol), customer,
+		service, method, rpc.ResponseStatus(err, protocol), org,
 	).Inc()
 
 	// The caller is by definition unauthenticated, so there is no client

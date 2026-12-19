@@ -4,6 +4,20 @@ All notable changes to this library from v0.26.0 onwards are documented here.
 The entries below are derived from release tags; see the linked PRs for full
 detail.
 
+## [v0.35.0] - Unreleased
+
+**Breaking (RPC metrics):** the `customer` label on `rpc_requests_total`,
+`rpc_duration_seconds`, `rpc_stream_duration_seconds` and
+`rpc_responses_total` is now `org`, with the same value: what the service's
+org function returns, the caller's org claim, or empty. The metrics pipeline
+sets a `customer` label naming the deployment on every series, and the
+service's value replaced it, so on services that set the function `customer`
+named the caller. Dashboards and alerts that group RPC series by caller group
+by `org` instead; `customer` now always names the deployment.
+`WithTwirpMetricsCustomerFunc` and `rpc.WithMetricsCustomerFunc` are deprecated
+aliases for the new `WithTwirpMetricsOrgFunc` and `rpc.WithMetricsOrgFunc`. See
+[RPC metrics](docs/metrics.md#rpc-metrics).
+
 ## [v0.34.1] - 2026-12-17
 
 Changes:

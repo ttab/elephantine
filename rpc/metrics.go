@@ -16,21 +16,30 @@ import (
 // MetricsOptions holds the configuration for the Connect metrics interceptor
 // created by MetricsInterceptor. Set it through MetricsOption functions.
 type MetricsOptions struct {
-	customer    func(ctx context.Context) string
+	org         func(ctx context.Context) string
 	testLatency time.Duration
 }
 
 // MetricsOption configures the interceptor created by MetricsInterceptor.
 type MetricsOption func(opts *MetricsOptions)
 
-// WithMetricsCustomerFunc sets a function that returns the customer label value
-// for a context. It is the Connect counterpart of
-// elephantine.WithTwirpMetricsCustomerFunc, and a dual-stack service passes the
-// same function to both so the label means the same thing on both stacks.
-func WithMetricsCustomerFunc(fn func(ctx context.Context) string) MetricsOption {
+// WithMetricsOrgFunc sets a function that returns the org label value for a
+// context: the caller's org claim, such as "core://org/tt". It is the Connect
+// counterpart of elephantine.WithTwirpMetricsOrgFunc, and a dual-stack service
+// passes the same function to both so the label means the same thing on both
+// stacks. The label is empty when no function is set.
+func WithMetricsOrgFunc(fn func(ctx context.Context) string) MetricsOption {
 	return func(opts *MetricsOptions) {
-		opts.customer = fn
+		opts.org = fn
 	}
+}
+
+// WithMetricsCustomerFunc sets the function that returns the org label value
+// for a context. The RPC series no longer carry a customer label.
+//
+// Deprecated: use [WithMetricsOrgFunc], which this is an alias for.
+func WithMetricsCustomerFunc(fn func(ctx context.Context) string) MetricsOption {
+	return WithMetricsOrgFunc(fn)
 }
 
 // WithMetricsStaticTestLatency makes the interceptor report a static duration,
@@ -79,7 +88,7 @@ func MetricsInterceptor(
 	reg prometheus.Registerer, opts ...MetricsOption,
 ) (connect.Interceptor, error) {
 	opt := MetricsOptions{
-		customer: func(_ context.Context) string {
+		org: func(_ context.Context) string {
 			return ""
 		},
 	}
@@ -99,7 +108,7 @@ func MetricsInterceptor(
 	) {
 		var (
 			service, method = splitProcedure(procedure)
-			customer        = opt.customer(ctx)
+			org             = opt.org(ctx)
 			clientID        = auth.ClientIDFromContext(ctx)
 		)
 
@@ -113,15 +122,15 @@ func MetricsInterceptor(
 		// bucket and a quantile that means nothing.
 		if streaming {
 			metrics.StreamDuration.WithLabelValues(
-				service, method, customer).Observe(duration)
+				service, method, org).Observe(duration)
 		} else {
 			metrics.Duration.WithLabelValues(
-				service, method, customer).Observe(duration)
+				service, method, org).Observe(duration)
 		}
 
 		metrics.Responses.WithLabelValues(
 			service, method,
-			ResponseStatus(err, protocol), customer).Inc()
+			ResponseStatus(err, protocol), org).Inc()
 
 		metrics.ProtocolResponses.WithLabelValues(
 			service, method, protocol, codeLabel(err), clientID,
@@ -132,7 +141,7 @@ func MetricsInterceptor(
 		service, method := splitProcedure(procedure)
 
 		metrics.Requests.WithLabelValues(
-			service, method, opt.customer(ctx)).Inc()
+			service, method, opt.org(ctx)).Inc()
 	}
 
 	return interceptor{

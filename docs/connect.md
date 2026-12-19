@@ -569,7 +569,7 @@ on `code` for the error breakdown the status label cannot give. See
 lifetime of a subscription, and that histogram's top bucket is about thirty
 seconds, so a single long-lived stream would land in `+Inf` and drag every
 quantile computed over the service with it. `rpc_duration_seconds` is unary
-only; streams are observed in `rpc_stream_duration_seconds{service,method,customer}`,
+only; streams are observed in `rpc_stream_duration_seconds{service,method,org}`,
 whose buckets run out to about four and a half hours, and counted while open in
 the gauge `rpc_streams_active{service,method}` — the series to alert on, since a
 subscription count that does not fall after a deploy is a leak. Streams are
