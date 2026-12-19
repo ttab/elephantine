@@ -19,9 +19,9 @@ import (
 // created by NewTwirpMetricsHooks. Set it through TwirpMetricOptionFunc
 // options.
 type TwirpMetricsOptions struct {
-	reg             prometheus.Registerer
-	testLatency     time.Duration
-	contextCustomer func(ctx context.Context) string
+	reg         prometheus.Registerer
+	testLatency time.Duration
+	contextOrg  func(ctx context.Context) string
 }
 
 // TwirpMetricOptionFunc configures the metrics hooks created by
@@ -43,12 +43,25 @@ func WithTwirpMetricsStaticTestLatency(latency time.Duration) TwirpMetricOptionF
 	}
 }
 
-// WithTwirpMetricsCustomerFunc sets a function that can be used to return the
-// customer label value for a context.
-func WithTwirpMetricsCustomerFunc(fn func(ctx context.Context) string) TwirpMetricOptionFunc {
+// WithTwirpMetricsOrgFunc sets a function that returns the org label value for
+// a context: the caller's org claim, such as "core://org/tt". The label is empty
+// when no function is set.
+//
+// The label is not called customer because the metrics pipeline sets a
+// customer label of its own on every series, naming the customer the
+// deployment belongs to, and a service-set value would override it.
+func WithTwirpMetricsOrgFunc(fn func(ctx context.Context) string) TwirpMetricOptionFunc {
 	return func(opts *TwirpMetricsOptions) {
-		opts.contextCustomer = fn
+		opts.contextOrg = fn
 	}
+}
+
+// WithTwirpMetricsCustomerFunc sets the function that returns the org label
+// value for a context. The RPC series no longer carry a customer label.
+//
+// Deprecated: use [WithTwirpMetricsOrgFunc], which this is an alias for.
+func WithTwirpMetricsCustomerFunc(fn func(ctx context.Context) string) TwirpMetricOptionFunc {
+	return WithTwirpMetricsOrgFunc(fn)
 }
 
 // NewTwirpMetricsHooks creates new twirp hooks enabling prometheus metrics.
@@ -69,7 +82,7 @@ func newTwirpMetricsHooks(
 ) (*twirp.ServerHooks, error) {
 	opt := TwirpMetricsOptions{
 		reg: prometheus.DefaultRegisterer,
-		contextCustomer: func(_ context.Context) string {
+		contextOrg: func(_ context.Context) string {
 			return ""
 		},
 	}
@@ -117,11 +130,11 @@ func newTwirpMetricsHooks(
 			return
 		}
 
-		customer := opt.contextCustomer(ctx)
+		org := opt.contextOrg(ctx)
 		status, _ := twirp.StatusCode(ctx)
 
 		metrics.Responses.WithLabelValues(
-			serviceName, method, status, customer,
+			serviceName, method, status, org,
 		).Inc()
 
 		state, ok := ctx.Value(stateKey).(*twirpCallState)
@@ -141,7 +154,7 @@ func newTwirpMetricsHooks(
 		}
 
 		metrics.Duration.WithLabelValues(
-			serviceName, method, customer,
+			serviceName, method, org,
 		).Observe(dur)
 	}
 
@@ -153,10 +166,10 @@ func newTwirpMetricsHooks(
 			return ctx, nil
 		}
 
-		customer := opt.contextCustomer(ctx)
+		org := opt.contextOrg(ctx)
 
 		metrics.Requests.WithLabelValues(
-			serviceName, method, customer,
+			serviceName, method, org,
 		).Inc()
 
 		return ctx, nil

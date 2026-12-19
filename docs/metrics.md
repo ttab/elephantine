@@ -94,11 +94,12 @@ Every service should have:
    (`repository`, `assets`, `s3`, `oidc`, `jwks`, ...), one name per
    dependency.
 4. **RPC** — `ServiceOptions.AddMetricsHooks(reg,
-   elephantine.WithTwirpMetricsCustomerFunc(...))` with the customer function
-   returning the caller's org claim. The org is bounded; the subject would
-   put one label value per API client into every RPC series. The function is
-   passed on to the Connect interceptor, so the label means the same thing on
-   both stacks.
+   elephantine.WithTwirpMetricsOrgFunc(...))` with the org function returning
+   the caller's org claim (`core://org/tt`), which becomes the `org` label.
+   The org is bounded; the subject would put one label value per API client
+   into every RPC series. The function is passed on to the Connect
+   interceptor, so the label means the same thing on both stacks.
+   `WithTwirpMetricsCustomerFunc` is a deprecated alias for it.
 5. **Task groups** — top-level subsystems run under
    `elephantine.NewErrGroup` so panics are recovered and restarts are
    counted in `task_restarts_total`.
@@ -111,16 +112,23 @@ protocols reports one set of series whichever stack registers first.
 
 | Metric | Labels | What a change means |
 |---|---|---|
-| `rpc_requests_total` | `service`, `method`, `customer` | Requests that reached a handler. A drop for a method that normally sees steady traffic is a caller that has stopped calling, or an ingress that has stopped routing. A call refused by authentication is counted as a response and not as a request, on both stacks, so a gap between the two series is callers being turned away at the door. |
-| `rpc_duration_seconds` | `service`, `method`, `customer` | Handler runtime of a **unary** call. A rising high percentile on one method is that method's dependency, not the service as a whole. |
-| `rpc_stream_duration_seconds` | `service`, `method`, `customer` | Lifetime of a streaming call, observed when the stream ends. The buckets run out to about four and a half hours, so a subscription that lives for an hour is readable rather than piled into `+Inf`. |
+| `rpc_requests_total` | `service`, `method`, `org` | Requests that reached a handler. A drop for a method that normally sees steady traffic is a caller that has stopped calling, or an ingress that has stopped routing. A call refused by authentication is counted as a response and not as a request, on both stacks, so a gap between the two series is callers being turned away at the door. |
+| `rpc_duration_seconds` | `service`, `method`, `org` | Handler runtime of a **unary** call. A rising high percentile on one method is that method's dependency, not the service as a whole. |
+| `rpc_stream_duration_seconds` | `service`, `method`, `org` | Lifetime of a streaming call, observed when the stream ends. The buckets run out to about four and a half hours, so a subscription that lives for an hour is readable rather than piled into `+Inf`. |
 | `rpc_streams_active` | `service`, `method` | Streaming calls currently open, incremented when a stream opens and decremented when it closes. This is the one an alert wants: a subscription count that does not fall after a deploy is a leak, and one that does not rise again is a client that has stopped reconnecting. |
-| `rpc_responses_total` | `service`, `method`, `status`, `customer` | Responses by HTTP status. Note that Connect answers `failed_precondition` with `400` where Twirp answered `412`, so a lock conflict is not visible as a status any more. |
+| `rpc_responses_total` | `service`, `method`, `status`, `org` | Responses by HTTP status. Note that Connect answers `failed_precondition` with `400` where Twirp answered `412`, so a lock conflict is not visible as a status any more. |
 | `rpc_protocol_responses_total` | `service`, `method`, `protocol`, `code`, `client_id` | Responses by protocol, RPC code and calling client. `protocol="twirp"` going to zero for a method is what says its Twirp mount can be removed, and `client_id` names the applications that still have to move before it can; a rising `code` share is the error breakdown `rpc_responses_total` cannot give, since several codes share a status. |
 | `rpc_dpop_proofs_total` | `result` | DPoP proofs checked for calls made with a token bound to a key, registered by `rpc.NewDPoPVerifier`. `result` is `valid`, `missing`, `malformed`, `key_mismatch`, `request_mismatch`, `stale`, `replayed`, or `error` for a replay store that failed. A rise in `request_mismatch` across every caller is a `PublicURL` that does not match what clients call; `stale` is a client clock, or a queue holding requests longer than the service's `MaxProofAge`; `replayed` and `key_mismatch` concentrated on one client are a token being used by someone who does not hold its key. |
 
 `service` is the short service name (`Documents`), the same value on both
-stacks. `protocol` is one of `twirp`, `connect`, `grpc`, `grpc-web`, or
+stacks. `org` is the caller's org claim, as the service's org function returns
+it, and is empty for a service that sets none. It is not called `customer`
+because the metrics pipeline puts a `customer` label on every series a pod
+exports, naming the customer the deployment belongs to (`tt`, `ntb`), and
+honours the labels a target exposes: a service-set `customer` would replace the
+deployment's, and an alert grouping by `cluster`, `env`, `customer` would group
+by caller on some services and by deployment on the rest. No RPC metric defines
+a label the pipeline sets. `protocol` is one of `twirp`, `connect`, `grpc`, `grpc-web`, or
 `other` for a protocol connect-go adds later. `code` is the RPC code string
 (`not_found`, `failed_precondition`) or `ok`. `client_id` is the `client_id`
 claim of the caller's token, falling back to the authorized party (`azp`), and

@@ -19,7 +19,7 @@ const (
 	LabelService  = "service"
 	LabelMethod   = "method"
 	LabelStatus   = "status"
-	LabelCustomer = "customer"
+	LabelOrg      = "org"
 	LabelProtocol = "protocol"
 	LabelCode     = "code"
 	LabelClientID = "client_id"
@@ -68,7 +68,7 @@ func New(reg prometheus.Registerer) (*Metrics, error) {
 			Name: "rpc_requests_total",
 			Help: "Number of RPC requests received.",
 		},
-		[]string{LabelService, LabelMethod, LabelCustomer},
+		[]string{LabelService, LabelMethod, LabelOrg},
 	))
 	if err != nil {
 		return nil, err
@@ -80,7 +80,7 @@ func New(reg prometheus.Registerer) (*Metrics, error) {
 			Help:    "Duration for a rpc call.",
 			Buckets: prometheus.ExponentialBuckets(0.005, 1.75, 15),
 		},
-		[]string{LabelService, LabelMethod, LabelCustomer},
+		[]string{LabelService, LabelMethod, LabelOrg},
 	))
 	if err != nil {
 		return nil, err
@@ -98,7 +98,7 @@ func New(reg prometheus.Registerer) (*Metrics, error) {
 				" quantile with it into +Inf.",
 			Buckets: prometheus.ExponentialBuckets(0.5, 2, 16),
 		},
-		[]string{LabelService, LabelMethod, LabelCustomer},
+		[]string{LabelService, LabelMethod, LabelOrg},
 	))
 	if err != nil {
 		return nil, err
@@ -123,7 +123,7 @@ func New(reg prometheus.Registerer) (*Metrics, error) {
 			Name: "rpc_responses_total",
 			Help: "Number of RPC responses sent.",
 		},
-		[]string{LabelService, LabelMethod, LabelStatus, LabelCustomer},
+		[]string{LabelService, LabelMethod, LabelStatus, LabelOrg},
 	))
 	if err != nil {
 		return nil, err

@@ -727,7 +727,7 @@ func TestDualStackSendMessageLimit(t *testing.T) {
 func TestDualStackMetrics(t *testing.T) {
 	s := newStack(t, testImpl{}, elephantine.ServiceAuthRequired,
 		withMetricsOptions(
-			elephantine.WithTwirpMetricsCustomerFunc(
+			elephantine.WithTwirpMetricsOrgFunc(
 				func(_ context.Context) string {
 					return "acme"
 				}),
@@ -761,16 +761,16 @@ func TestDualStackMetrics(t *testing.T) {
 
 	err := gatherAndCompare(s.Registry, `
 # TYPE rpc_requests_total counter
-rpc_requests_total{customer="acme",method="Echo",service="TestService"} 2
-rpc_requests_total{customer="acme",method="Fail",service="TestService"} 2
+rpc_requests_total{method="Echo",org="acme",service="TestService"} 2
+rpc_requests_total{method="Fail",org="acme",service="TestService"} 2
 `, "rpc_requests_total")
 	test.Mustf(t, err, "count the requests with the same labels on both stacks")
 
 	err = gatherAndCompare(s.Registry, `
 # TYPE rpc_responses_total counter
-rpc_responses_total{customer="acme",method="Echo",service="TestService",status="200"} 2
-rpc_responses_total{customer="acme",method="Echo",service="TestService",status="401"} 2
-rpc_responses_total{customer="acme",method="Fail",service="TestService",status="404"} 2
+rpc_responses_total{method="Echo",org="acme",service="TestService",status="200"} 2
+rpc_responses_total{method="Echo",org="acme",service="TestService",status="401"} 2
+rpc_responses_total{method="Fail",org="acme",service="TestService",status="404"} 2
 `, "rpc_responses_total")
 	test.Mustf(t, err, "count the responses with the same labels on both stacks")
 
@@ -1053,7 +1053,7 @@ rpc_protocol_responses_total{client_id="",code="canceled",method="Fail",protocol
 
 	err = gatherAndCompare(s.Registry, `
 # TYPE rpc_responses_total counter
-rpc_responses_total{customer="",method="Fail",service="TestService",status="499"} 1
+rpc_responses_total{method="Fail",org="",service="TestService",status="499"} 1
 `, "rpc_responses_total")
 	test.Mustf(t, err, "report the status Connect answers a cancellation with")
 }
@@ -1085,7 +1085,7 @@ func TestGRPCResponseStatus(t *testing.T) {
 
 	err = gatherAndCompare(s.Registry, `
 # TYPE rpc_responses_total counter
-rpc_responses_total{customer="",method="Fail",service="TestService",status="200"} 1
+rpc_responses_total{method="Fail",org="",service="TestService",status="200"} 1
 `, "rpc_responses_total")
 	test.Mustf(t, err, "report the status gRPC actually answers with")
 }

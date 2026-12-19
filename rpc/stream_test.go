@@ -267,7 +267,7 @@ rpc_streams_active{method="Emit",service="StreamService"} 0
 	// response, and the response's code is whatever ended the stream.
 	err = gatherAndCompare(s.Registry, `
 # TYPE rpc_requests_total counter
-rpc_requests_total{customer="",method="Emit",service="StreamService"} 1
+rpc_requests_total{method="Emit",org="",service="StreamService"} 1
 `, "rpc_requests_total")
 	test.Mustf(t, err, "count the stream as a request")
 }
@@ -367,7 +367,7 @@ func TestStreamErrorAfterFirstMessage(t *testing.T) {
 	// unary call. rpc_protocol_responses_total carries the code itself.
 	err = gatherAndCompare(s.Registry, `
 # TYPE rpc_responses_total counter
-rpc_responses_total{customer="",method="Emit",service="StreamService",status="404"} 1
+rpc_responses_total{method="Emit",org="",service="StreamService",status="404"} 1
 `, "rpc_responses_total")
 	test.Mustf(t, err, "report the status the code maps to")
 
